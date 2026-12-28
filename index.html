@@ -5,19 +5,41 @@
 <style>*{box-sizing:border-box}html,body{margin:0;height:100%;background:#173a8c;color:#fff;font:500 17px/1.5 -apple-system,"PingFang SC",sans-serif}form{position:fixed;inset:0;display:grid;place-content:center;gap:14px;padding:24px;grid-template-columns:min(100%,340px)}h1{font-size:28px;line-height:1.2;margin:0}label{font-weight:700}input,button{width:100%;height:52px;border-radius:10px;border:0;font:inherit;font-size:18px;padding:0 14px}button{background:#ffd23c;color:#1c1838;font-weight:800}button:disabled{opacity:.6}:focus-visible{outline:3px solid #fff;outline-offset:3px}p{margin:0;min-height:26px}</style></head>
 <body><form id="f"><h1>请输入口令</h1><label for="c">口令</label><input id="c" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"><button id="b">打开</button><p id="m" role="status"></p></form>
 <script type="module">
-const $ = i => document.getElementById(i), hex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16)), say = t => { $('m').textContent = t; };
-const db = () => new Promise((ok, no) => { const r = indexedDB.open('lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-const put = async v => { const t = (await db()).transaction('k', 'readwrite'); t.objectStore('k').put(v, 'k'); return new Promise((ok, no) => { t.oncomplete = ok; t.onerror = () => no(t.error); }); };
-const start = async () => { await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; location.reload(); };
+// 密钥存在这台设备上（localStorage 和 IndexedDB 各一份），打开时由本页直接交给 sw.js，再由本页解开首页。
+// 不靠“刷新后由 sw.js 接管”：iPhone 上那样会一直退回输入框。
+const $ = i => document.getElementById(i), hex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16)), str = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''), say = t => { $('m').textContent = t; };
+const te = new TextEncoder(), lim = (p, n, w) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(n)), w))]);
+const step = async (n, f, w = 20000) => { try { return await lim(f(), n, w); } catch (x) { console.error(n, x); throw new Error(n); } };
+const saved = () => { try { return localStorage.getItem('lock.k'); } catch (e) { return null; } };
+const save = async k => {
+  try { localStorage.setItem('lock.k', k); } catch (e) {}
+  const d = await new Promise((ok, no) => { const r = indexedDB.open('lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  await new Promise((ok, no) => { const t = d.transaction('k', 'readwrite'); t.objectStore('k').put(k, 'hex'); t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
+};
+const worker = async () => {
+  const g = await navigator.serviceWorker.register('sw.js?v=2'), w = [g.installing, g.waiting, g.active].find(x => x && x.scriptURL.includes('v=2'));
+  if (w.state !== 'activated') await new Promise((ok, no) => { const f = () => { if (w.state === 'activated') ok(); else if (w.state === 'redundant') no(new Error('redundant')); }; w.addEventListener('statechange', f); f(); });
+  return w;
+};
+const tell = (w, k) => new Promise((ok, no) => { const c = new MessageChannel(); c.port1.onmessage = e => e.data === 'ok' ? ok() : no(new Error(e.data)); w.postMessage({ key: k }, [c.port2]); });
+const control = () => new Promise(ok => { const f = () => { const c = navigator.serviceWorker.controller; if (c && c.scriptURL.includes('v=2')) ok(); }; navigator.serviceWorker.addEventListener('controllerchange', f); f(); });
+const boot = async k => {
+  say('正在打开');
+  const w = await step('A', worker); await step('B', () => tell(w, k)); await step('C', control);
+  const t = await step('D', async () => { const r = await fetch('index.html?in'); if (!r.ok || r.headers.get('x-lock') !== '1') throw new Error('raw'); return r.text(); });
+  document.open(); document.write(t); document.close();
+};
+const fail = x => { say('没打开（' + x.message + '），截图发给我'); $('b').disabled = false; };
 $('f').addEventListener('submit', async e => {
   e.preventDefault(); $('b').disabled = true; say('正在打开');
   try {
-    const te = new TextEncoder(), base = await crypto.subtle.importKey('raw', te.encode($('c').value.trim().toLowerCase().replace(/[\s-]/g, '')), 'PBKDF2', false, ['deriveBits']);
-    const raw = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: hex('3232c6cf59db607098739a7be0a31460'), iterations: 600000 }, base, 512);
-    const key = await crypto.subtle.importKey('raw', raw.slice(0, 32), 'AES-GCM', false, ['decrypt']), mac = await crypto.subtle.importKey('raw', raw.slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const n = [...new Uint8Array(await crypto.subtle.sign('HMAC', mac, te.encode('check')))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 32);
-    const r = await fetch('d/' + n); if (r.status === 404) { say('口令不对，再试一次'); $('b').disabled = false; return; } if (!r.ok) throw new Error(r.status);
-    await put({ key, mac }); await start();
-  } catch (x) { say('没打开，请检查网络后再试一次'); $('b').disabled = false; console.error(x); }
+    const k = await step('K', async () => { const base = await crypto.subtle.importKey('raw', te.encode($('c').value.trim().toLowerCase().replace(/[^a-z0-9]/g, '')), 'PBKDF2', false, ['deriveBits']); return str(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: hex('3232c6cf59db607098739a7be0a31460'), iterations: 600000 }, base, 512)); }, 60000);
+    const mac = await crypto.subtle.importKey('raw', hex(k).slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const r = await step('N', async () => fetch('d/' + str(await crypto.subtle.sign('HMAC', mac, te.encode('check'))).slice(0, 32)));
+    if (r.status === 404) { say('口令不对，再试一次'); $('b').disabled = false; return; }
+    try { await lim(save(k), 'S', 5000); } catch (x) { console.error(x); }
+    await boot(k);
+  } catch (x) { fail(x); }
 });
+if (saved()) { $('b').disabled = true; boot(saved()).catch(fail); }
 </script></body></html>
