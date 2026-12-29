@@ -29,7 +29,7 @@ const boot = async k => {
   const t = await step('D', async () => { const r = await fetch('index.html?in'); if (!r.ok || r.headers.get('x-lock') !== '1') throw new Error('raw'); return r.text(); });
   document.open(); document.write(t); document.close();
 };
-const fail = x => { say('没打开（' + x.message + '），截图发给我'); $('b').disabled = false; };
+const fail = x => { say('没打开（' + x.message + '），换 Safari 或 Chrome 打开再试'); $('b').disabled = false; };
 $('f').addEventListener('submit', async e => {
   e.preventDefault(); $('b').disabled = true; say('正在打开');
   try {
@@ -41,5 +41,7 @@ $('f').addEventListener('submit', async e => {
     await boot(k);
   } catch (x) { fail(x); }
 });
-if (saved()) { $('b').disabled = true; boot(saved()).catch(fail); }
+// 微信这类 App 里自带的网页窗口没有后台解密的能力，直接说清楚，免得白输口令
+if (!('serviceWorker' in navigator) || !window.isSecureContext) { $('b').disabled = true; $('c').disabled = true; say('这里打不开。请点右上角，选择用 Safari 或浏览器打开'); }
+else if (saved()) { $('b').disabled = true; boot(saved()).catch(fail); }
 </script></body></html>
