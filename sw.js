@@ -55,8 +55,12 @@ async function warm(k) {
   const m = await table(k), my = prog = { n: Object.fromEntries(m.first.map(p => [p, 0])), all: m.first.reduce((a, p) => a + m.files[p][1], 0) }; for (const p of m.first) delete busy[p];
   await Promise.all(m.first.map(p => once(k, p).catch(() => { }))); await wait(15000); if (prog === my) { prog = null; for (const p of m.first) delete busy[p]; } // 页面都取走了，内存还回去
 }
+// 网址上现在是哪一版：越过手机里存的目录直接问，不动正在用的目录
+async function peek(k) { const r = await fetch('d/' + await mapName(k), { cache: 'no-store' }); if (!r.ok) throw new Error('map ' + r.status); const f = (await read(k, await r.arrayBuffer())).files['js/build.txt'], b = f && await down('d/' + f[0], 'js/build.txt'); if (!b) throw new Error('build'); return new Response(gunzip(await undo(k, b, 'js/build.txt')), { headers: { 'content-type': TYPES.txt, 'x-lock': '1' } }); }
 async function open(path, req) {
   const k = await load(); if (!k) return fetch(req); let p = null;
+  if (path === 'js/build.txt') return peek(k).catch(() => new Response('', { status: 503 }));
+  if (req.mode === 'navigate') { busy = {}; map = latest(k).catch(x => { map = null; throw x; }); } // 每次打开都先问一次最新目录；原来只有输入口令那一次会问，之后就一直停在旧版
   try { p = await once(k, path); } catch (e) { delete busy[path]; return path === 'index.html' ? fetch(req) : Response.error(); }
   if (!p) return path === 'index.html' ? fetch(req) : new Response('', { status: 404 });
   return new Response(gunzip(p), { headers: { 'content-type': TYPES[path.split('.').pop()] || 'application/octet-stream', 'x-lock': '1' } });
